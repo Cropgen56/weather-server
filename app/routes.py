@@ -12,15 +12,7 @@ from pydantic import BaseModel
 from app.services.cache import RedisResponseCache, WeatherGrid
 from app.services import mongo_store
 from app.services.gfs_loader import default_gfs_cache_dir
-from app.utils.constants import (
-    DEFAULT_FORECAST_DAYS,
-    FORECAST_STEP_HOURS,
-    INDIA_LAT_MAX,
-    INDIA_LAT_MIN,
-    INDIA_LON_MAX,
-    INDIA_LON_MIN,
-    MAX_FORECAST_DAYS,
-)
+from app.utils.constants import DEFAULT_FORECAST_DAYS, INDIA_LAT_MAX, INDIA_LAT_MIN, INDIA_LON_MAX, INDIA_LON_MIN, MAX_FORECAST_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +87,15 @@ def _validate_lat_lon(*, lat: float, lon: float) -> None:
 
 def _run_id_from_grid(grid: WeatherGrid) -> str:
     return grid.model_run_time or grid.timestamp
+
+
+def _effective_step_hours(sorted_hours: list[int]) -> int:
+    if len(sorted_hours) < 2:
+        return 24
+    deltas = [b - a for a, b in zip(sorted_hours, sorted_hours[1:]) if b - a > 0]
+    if not deltas:
+        return 24
+    return min(deltas)
 
 
 async def _wait_for_initial_grid(request: Request) -> None:
@@ -246,8 +247,9 @@ async def get_forecast(
             raise HTTPException(status_code=503, detail="Weather model is not ready yet. Try again shortly.")
 
     max_requested_hour = days * 24
+    sorted_hours = sorted(forecast_grids)
     points: list[ForecastPoint] = []
-    for forecast_hour in sorted(forecast_grids):
+    for forecast_hour in sorted_hours:
         if forecast_hour > max_requested_hour:
             break
         grid = forecast_grids[forecast_hour]
@@ -271,11 +273,11 @@ async def get_forecast(
     if not points:
         raise HTTPException(status_code=503, detail="Forecast data is not ready yet. Try again shortly.")
 
-    sample_grid = forecast_grids[sorted(forecast_grids)[0]]
+    sample_grid = forecast_grids[sorted_hours[0]]
     return ForecastResponse(
         model_run_time=sample_grid.model_run_time or sample_grid.timestamp,
         requested_days=days,
-        step_hours=FORECAST_STEP_HOURS,
+        step_hours=_effective_step_hours(sorted_hours),
         points=points,
     )
 

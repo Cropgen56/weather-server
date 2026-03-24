@@ -48,6 +48,7 @@ def create_app() -> FastAPI:
 
     refresh_hours = int(os.getenv("GFS_REFRESH_INTERVAL_HOURS", "6"))
     warmup_retry_minutes = int(os.getenv("GFS_WARMUP_RETRY_MINUTES", "5"))
+    skip_startup_refresh = os.getenv("GFS_SKIP_STARTUP_REFRESH", "false").strip().lower() in {"1", "true", "yes", "on"}
 
     scheduler = AsyncIOScheduler(timezone="UTC")
 
@@ -70,6 +71,10 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def _on_startup() -> None:
+        if skip_startup_refresh:
+            logger.warning("GFS startup refresh is disabled by GFS_SKIP_STARTUP_REFRESH=true")
+            return
+
         # Kick off initial load.
         asyncio.create_task(_refresh_task())
 

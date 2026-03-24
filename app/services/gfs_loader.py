@@ -213,14 +213,12 @@ def build_nomads_india_url(run: GfsRun, *, forecast_hour: int = DEFAULT_FORECAST
         "lev_10_m_above_ground": "on",
         "lev_surface": "on",
         "lev_mean_sea_level": "on",
-        "lev_atmosphere": "on",
         "var_TMP": "on",
         "var_RH": "on",
         "var_UGRD": "on",
         "var_VGRD": "on",
         "var_PRMSL": "on",
         "var_APCP": "on",
-        "var_TCC": "on",
         "subregion": "",
         "leftlon": str(INDIA_LON_MIN),
         "rightlon": str(INDIA_LON_MAX),
@@ -235,6 +233,10 @@ def _build_download_url(run: GfsRun, *, forecast_hour: int, base_url: str) -> st
     if _gfs_source_mode() == "nomads_india":
         return build_nomads_india_url(run, forecast_hour=forecast_hour)
     return build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+
+
+def _fallback_to_aws_full_enabled() -> bool:
+    return os.getenv("GFS_FALLBACK_TO_AWS_ON_NOMADS_ERROR", "true").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def download_grib(
@@ -565,9 +567,16 @@ def fetch_latest_grid_sync() -> WeatherGrid:
         base_url=availability_base_url,
     )
     url = _build_download_url(run, forecast_hour=forecast_hour, base_url=base_url)
-
     grib_key = mongo_store.make_grib_key(run.run_date, run.cycle_hour, forecast_hour)
-    grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
+    try:
+        grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
+    except Exception:
+        if _gfs_source_mode() == "nomads_india" and _fallback_to_aws_full_enabled():
+            fallback_url = build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+            logger.warning("NOMADS download failed; falling back to AWS full file: %s", fallback_url)
+            grib_path = download_grib(fallback_url, cache_dir=grib_cache_dir, grib_key=grib_key)
+        else:
+            raise
     return _load_india_arrays(
         grib_path,
         cache_dir=grib_cache_dir,
@@ -600,7 +609,15 @@ def fetch_latest_forecast_grids_sync() -> dict[int, WeatherGrid]:
     for forecast_hour in range(0, max_forecast_hour + 1, step_hours):
         url = _build_download_url(run, forecast_hour=forecast_hour, base_url=base_url)
         grib_key = mongo_store.make_grib_key(run.run_date, run.cycle_hour, forecast_hour)
-        grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
+        try:
+            grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
+        except Exception:
+            if _gfs_source_mode() == "nomads_india" and _fallback_to_aws_full_enabled():
+                fallback_url = build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+                logger.warning("NOMADS download failed; falling back to AWS full file: %s", fallback_url)
+                grib_path = download_grib(fallback_url, cache_dir=grib_cache_dir, grib_key=grib_key)
+            else:
+                raise
         forecast_grids[forecast_hour] = _load_india_arrays(
             grib_path,
             cache_dir=grib_cache_dir,
