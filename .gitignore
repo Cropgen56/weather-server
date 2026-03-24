@@ -1,0 +1,11 @@
+# Virtual environment
+.venv/
+
+# Downloaded NOAA GRIB + cfgrib indexes (large binaries)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/

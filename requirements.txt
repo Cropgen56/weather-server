@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+apscheduler
+requests
+numpy
+xarray
+cfgrib
+redis
+pymongo
+
