@@ -24,6 +24,9 @@ FastAPI service that serves India-only current weather and 15-day forecasts usin
 
 3. **Download GRIB2**
    - GRIB is streamed to local cache dir (`GFS_CACHE_DIR`, default **`weather-api/data/gfs_cache/`**).
+   - Source modes:
+     - `GFS_SOURCE_MODE=aws_full` (default): full global S3 GRIB files
+     - `GFS_SOURCE_MODE=nomads_india`: NOAA NOMADS filtered India-only download (much smaller)
    - If **`MONGODB_URI`** is set, the same file is also stored in **MongoDB GridFS** (optional persistence).
    - On startup, the service tries **local file → MongoDB GridFS → HTTP download** (so restarts can skip re-downloading when Mongo has the GRIB).
    - `cfgrib` still reads from a **local path**; Mongo is used as durable storage, not as a direct GRIB reader.
@@ -130,6 +133,8 @@ curl "http://localhost:8000/forecast?lat=28.6&lon=77.2&days=15"
 ## Key Environment Variables
 
 - `GFS_BASE_URL` (default NOAA bucket URL)
+- `GFS_SOURCE_MODE` (`aws_full` or `nomads_india`)
+- `GFS_AVAILABILITY_BASE_URL` (run-availability check source, default NOAA bucket URL)
 - `GFS_FORECAST_HOUR` (default `0`)
 - `GFS_LAG_MINUTES` (default `90`)
 - `GFS_MAX_BACK_HOURS` (default `720`)
@@ -146,7 +151,24 @@ curl "http://localhost:8000/forecast?lat=28.6&lon=77.2&days=15"
 - `GFS_HTTP_CONNECT_TIMEOUT` (default `60`) — seconds to establish TCP
 - `GFS_HTTP_READ_TIMEOUT` (default `600`) — max seconds **between chunks** while streaming a large GRIB (raise this if you see `Read timed out`)
 - `GFS_DOWNLOAD_RETRIES` (default `5`)
+- `GFS_MIN_GRIB_BYTES` (default `1000000`, minimum valid cached GRIB size)
 - `CORS_ALLOW_ORIGINS` (default `*`, comma-separated origins for browsers)
+
+## India-Only Lightweight Setup (for VPS)
+
+Use this for current weather + 7-day forecast with low storage:
+
+```env
+GFS_SOURCE_MODE=nomads_india
+GFS_MAX_FORECAST_HOUR=168
+GFS_FORECAST_STEP_HOURS=24
+```
+
+Then restart:
+
+```bash
+sudo systemctl restart weather-api
+```
 
 # weather-server
 # weather-server

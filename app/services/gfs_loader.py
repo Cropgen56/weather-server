@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urlencode
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -33,6 +34,13 @@ logger = logging.getLogger(__name__)
 
 # Prevent two threads from downloading the same GRIB at once (e.g. race before asyncio lock).
 _grib_download_lock = threading.Lock()
+
+
+def _gfs_source_mode() -> str:
+    # Modes:
+    # - aws_full: direct S3 object URL (existing behavior)
+    # - nomads_india: NOAA NOMADS filtered GRIB for India-only subregion/variables
+    return os.getenv("GFS_SOURCE_MODE", "aws_full").strip().lower()
 
 
 def _http_timeout() -> tuple[int, int]:
@@ -195,6 +203,40 @@ def build_gfs_url(
     )
 
 
+def build_nomads_india_url(run: GfsRun, *, forecast_hour: int = DEFAULT_FORECAST_HOUR) -> str:
+    fhr = f"{forecast_hour:03d}"
+    filename = f"gfs.t{run.cycle_hour}z.pgrb2.0p25.f{fhr}"
+
+    params = {
+        "file": filename,
+        "lev_2_m_above_ground": "on",
+        "lev_10_m_above_ground": "on",
+        "lev_surface": "on",
+        "lev_mean_sea_level": "on",
+        "lev_atmosphere": "on",
+        "var_TMP": "on",
+        "var_RH": "on",
+        "var_UGRD": "on",
+        "var_VGRD": "on",
+        "var_PRMSL": "on",
+        "var_APCP": "on",
+        "var_TCC": "on",
+        "subregion": "",
+        "leftlon": str(INDIA_LON_MIN),
+        "rightlon": str(INDIA_LON_MAX),
+        "toplat": str(INDIA_LAT_MAX),
+        "bottomlat": str(INDIA_LAT_MIN),
+        "dir": f"/gfs.{run.run_date}/{run.cycle_hour}/atmos",
+    }
+    return f"https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl?{urlencode(params)}"
+
+
+def _build_download_url(run: GfsRun, *, forecast_hour: int, base_url: str) -> str:
+    if _gfs_source_mode() == "nomads_india":
+        return build_nomads_india_url(run, forecast_hour=forecast_hour)
+    return build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+
+
 def download_grib(
     url: str,
     *,
@@ -206,10 +248,10 @@ def download_grib(
         retries = int(os.getenv("GFS_DOWNLOAD_RETRIES", "5"))
 
     os.makedirs(cache_dir, exist_ok=True)
-    filename = url.split("/")[-1]
-    local_path = os.path.join(cache_dir, filename + ".grib2")
+    local_path = os.path.join(cache_dir, f"{grib_key}.grib2")
+    min_grib_bytes = int(os.getenv("GFS_MIN_GRIB_BYTES", "1000000"))
 
-    if os.path.exists(local_path) and os.path.getsize(local_path) > 50_000_000:
+    if os.path.exists(local_path) and os.path.getsize(local_path) > min_grib_bytes:
         return local_path
 
     # Optional: reuse GRIB previously stored in MongoDB GridFS (no HTTP download).
@@ -509,6 +551,7 @@ def fetch_latest_grid_sync() -> WeatherGrid:
     forecast_hour = int(forecast_hour_str)
     lag_minutes = int(os.getenv("GFS_LAG_MINUTES", "90"))
     max_back_cycles = int(os.getenv("GFS_MAX_BACK_CYCLES", "4"))
+    availability_base_url = os.getenv("GFS_AVAILABILITY_BASE_URL", DEFAULT_GFS_BASE_URL)
     # Default: scan ~30 days worth of 6-hour cycles (archive window is rolling).
     max_back_hours_env = os.getenv("GFS_MAX_BACK_HOURS", str(30 * 24))
     max_back_hours = int(max_back_hours_env)
@@ -519,9 +562,9 @@ def fetch_latest_grid_sync() -> WeatherGrid:
         max_back_cycles=max_back_cycles,
         max_back_hours=max_back_hours,
         forecast_hour=forecast_hour,
-        base_url=base_url,
+        base_url=availability_base_url,
     )
-    url = build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+    url = _build_download_url(run, forecast_hour=forecast_hour, base_url=base_url)
 
     grib_key = mongo_store.make_grib_key(run.run_date, run.cycle_hour, forecast_hour)
     grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
@@ -537,6 +580,7 @@ def fetch_latest_forecast_grids_sync() -> dict[int, WeatherGrid]:
     base_url = os.getenv("GFS_BASE_URL", DEFAULT_GFS_BASE_URL)
     lag_minutes = int(os.getenv("GFS_LAG_MINUTES", "90"))
     max_back_cycles = int(os.getenv("GFS_MAX_BACK_CYCLES", "4"))
+    availability_base_url = os.getenv("GFS_AVAILABILITY_BASE_URL", DEFAULT_GFS_BASE_URL)
     max_back_hours = int(os.getenv("GFS_MAX_BACK_HOURS", str(30 * 24)))
     grib_cache_dir = os.getenv("GFS_CACHE_DIR", default_gfs_cache_dir())
     max_forecast_hour = int(os.getenv("GFS_MAX_FORECAST_HOUR", str(MAX_FORECAST_HOUR)))
@@ -549,12 +593,12 @@ def fetch_latest_forecast_grids_sync() -> dict[int, WeatherGrid]:
         max_back_cycles=max_back_cycles,
         max_back_hours=max_back_hours,
         forecast_hour=DEFAULT_FORECAST_HOUR,
-        base_url=base_url,
+        base_url=availability_base_url,
     )
     model_run_time = _run_to_model_time(run)
     forecast_grids: dict[int, WeatherGrid] = {}
     for forecast_hour in range(0, max_forecast_hour + 1, step_hours):
-        url = build_gfs_url(run, forecast_hour=forecast_hour, base_url=base_url)
+        url = _build_download_url(run, forecast_hour=forecast_hour, base_url=base_url)
         grib_key = mongo_store.make_grib_key(run.run_date, run.cycle_hour, forecast_hour)
         grib_path = download_grib(url, cache_dir=grib_cache_dir, grib_key=grib_key)
         forecast_grids[forecast_hour] = _load_india_arrays(
